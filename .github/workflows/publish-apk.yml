@@ -1,0 +1,33 @@
+# Puts the APK files of a successful build in a draft release (visible to the owner only),
+# so the phone downloads a plain .apk instead of a zip artifact.
+name: Publish APK
+
+on:
+  workflow_run:
+    workflows: ["Build Android"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: [".github/workflows/publish-apk.yml"]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Download and release
+        run: |
+          id=${RUN_ID:-$(gh run list --workflow build.yml --status success -L 1 --json databaseId -q '.[0].databaseId')}
+          gh run download "$id" -D dl -p '*-arm64' -p '*-armv7' -p '*-universal'
+          number=$(gh run view "$id" --json number -q .number)
+          gh release create "apk-$number" dl/*/*.apk --draft --title "APK $number" \
+            --notes "For phones from recent years, download the arm64 file."
