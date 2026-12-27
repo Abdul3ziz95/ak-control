@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">جسر</string>
+    <string name="input_service_label">التحكم عبر جسر</string>
+    <string name="accessibility_service_description">يسمح للجهاز الذي وافقت على اتصاله بالتحكم في هاتفك باللمس أثناء مشاركة الشاشة عبر جسر.</string>
+    <string name="foreground_service_special_use_subtype">إبقاء جهاز جسر متاحاً للاتصالات المصرح بها وإشعاراتها دون بدء تسجيل الشاشة قبل موافقة المستخدم.</string>
+</resources>

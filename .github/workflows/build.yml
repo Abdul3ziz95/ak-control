@@ -1,0 +1,205 @@
+# Android build for Jisr, adapted from RustDesk 1.5.5 flutter-build.yml / bridge.yml (AGPL-3.0).
+name: Build Android
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/build.yml", "overlay/**", "scripts/**"]
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: "jisr, or original (unmodified RustDesk, for comparison testing)"
+        type: choice
+        options: [jisr, original]
+        default: jisr
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_COMMIT: c8fcee54fa301850cbe22190e0c2dc38ba4f67bf # RustDesk 1.5.5
+  FLAVOR: ${{ inputs.flavor || 'jisr' }}
+  RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  NDK_VERSION: "r28c"
+  CARGO_NDK_VERSION: "3.1.2"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Fetch RustDesk
+        run: |
+          git init -q upstream && cd upstream
+          git fetch -q --depth 1 https://github.com/rustdesk/rustdesk "$UPSTREAM_COMMIT"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+      - name: Apply Jisr overlay
+        if: env.FLAVOR == 'jisr'
+        env:
+          JISR_SERVER: ${{ vars.JISR_SERVER }}
+          JISR_KEY: ${{ vars.JISR_KEY }}
+        run: python3 scripts/apply_jisr.py upstream
+      - name: Pack source
+        run: tar -czf source.tar.gz --exclude=.git -C upstream .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: source
+          path: source.tar.gz
+
+  bridge:
+    needs: source
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: source}
+      - run: tar -xzf source.tar.gz && rm source.tar.gz
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake gcc g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with: {toolchain: "${{ env.RUST_VERSION }}", components: rustfmt}
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with: {channel: stable, flutter-version: "3.22.3"}
+      - name: Generate flutter_rust_bridge files
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          sed -i 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && flutter pub get --enforce-lockfile)
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  native:
+    needs: bridge
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-linux-android, abi: arm64-v8a, script: ndk_arm64.sh}
+          - {target: armv7-linux-androideabi, abi: armeabi-v7a, script: ndk_arm.sh}
+    steps:
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with: {tool-cache: false, android: false, large-packages: false, swap-storage: false}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: source}
+      - run: tar -xzf source.tar.gz && rm source.tar.gz
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: bridge, path: ./}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake curl gcc-multilib g++ g++-multilib libayatana-appindicator3-dev \
+            libasound2-dev libc6-dev libclang-dev libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgtk-3-dev libpulse-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev \
+            libxfixes-dev llvm-dev nasm ninja-build openjdk-17-jdk-headless pkg-config wget
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: ndk
+        with: {ndk-version: "${{ env.NDK_VERSION }}", add-to-path: true}
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        with:
+          path: ~/vcpkg-binaries
+          key: vcpkg-${{ matrix.abi }}-${{ env.VCPKG_COMMIT_ID }}
+      - name: Native dependencies
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          mkdir -p ~/vcpkg-binaries
+          export VCPKG_BINARY_SOURCES="clear;files,$HOME/vcpkg-binaries,readwrite"
+          ./flutter/build_android_deps.sh ${{ matrix.abi }} || {
+            find "$VCPKG_ROOT" -name '*.log' -exec tail -n 80 {} +; exit 1; }
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with: {toolchain: "${{ env.RUST_VERSION }}", targets: "${{ matrix.target }}", components: rustfmt}
+      - name: Build engine
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+          ./flutter/${{ matrix.script }}
+          mkdir -p out
+          cp target/${{ matrix.target }}/release/liblibrustdesk.so out/librustdesk.so
+          triple=${{ matrix.target == 'armv7-linux-androideabi' && 'arm-linux-androideabi' || matrix.target }}
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$triple/libc++_shared.so" out/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-${{ matrix.abi }}
+          path: out/
+
+  package:
+    needs: native
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+    steps:
+      - uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with: {tool-cache: false, android: false, large-packages: false, swap-storage: false}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: source}
+      - run: tar -xzf source.tar.gz && rm source.tar.gz
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: bridge, path: ./}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: native-arm64-v8a, path: flutter/android/app/src/main/jniLibs/arm64-v8a}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: native-armeabi-v7a, path: flutter/android/app/src/main/jniLibs/armeabi-v7a}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with: {channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}"}
+      - name: Patch Flutter and fetch packages
+        run: |
+          (cd "$(dirname "$(dirname "$(which flutter)")")" && git apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff")
+          cd flutter && flutter pub get --enforce-lockfile
+      - name: Signing
+        env:
+          ALIAS: ${{ secrets.ANDROID_ALIAS }}
+          STORE_PASS: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx4g/' flutter/android/gradle.properties
+          if [ -n "$ANDROID_SIGNING_KEY" ]; then
+            echo "$ANDROID_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf 'storeFile=%s\nkeyAlias=%s\nstorePassword=%s\nkeyPassword=%s\n' \
+              "$RUNNER_TEMP/release.jks" "$ALIAS" "$STORE_PASS" "$KEY_PASS" > flutter/android/key.properties
+            echo "SUFFIX=release" >> "$GITHUB_ENV"
+          else
+            sed -i 's/signingConfigs.release$/signingConfigs.debug/' flutter/android/app/build.gradle
+            echo "SUFFIX=test-signed" >> "$GITHUB_ENV"
+          fi
+      - name: Build APK and AAB
+        run: |
+          mkdir -p dist
+          cd flutter
+          flutter build apk --release --target-platform android-arm64,android-arm --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../dist/$FLAVOR-arm64-$SUFFIX.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk ../dist/$FLAVOR-armv7-$SUFFIX.apk
+          flutter build apk --release --target-platform android-arm64,android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk ../dist/$FLAVOR-universal-$SUFFIX.apk
+          if [ -n "$ANDROID_SIGNING_KEY" ]; then
+            flutter build appbundle --release --target-platform android-arm64,android-arm
+            cp build/app/outputs/bundle/release/app-release.aab ../dist/$FLAVOR.aab
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.FLAVOR }}-android
+          path: dist/
+      - name: Report
+        if: always()
+        run: |
+          { echo "## $FLAVOR build: ${{ job.status }}"; ls -lh dist 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
