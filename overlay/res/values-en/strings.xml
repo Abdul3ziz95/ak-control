@@ -2,5 +2,4 @@
     <string name="app_name">Jisr</string>
     <string name="input_service_label">Jisr Input</string>
     <string name="accessibility_service_description">Allows a device you approved to control your phone by virtual touch while Jisr screen sharing is active.</string>
-    <string name="foreground_service_special_use_subtype">Keeps Jisr available for authorized connections and notifications without starting screen capture before user approval.</string>
 </resources>
