@@ -114,6 +114,118 @@ for page in ("RemotePage", "ViewCameraPage"):
         sys.exit(f"common.dart: {page} route not found")
 write("flutter/lib/common.dart", common)
 
+# --- No source mentions or outside links in the interface --------------------
+def cut(path, pattern, new):
+    text, n = re.subn(pattern, lambda _: new, read(path), flags=re.S)
+    if n != 1:
+        sys.exit(f"{path}: expected 1 match of {pattern!r}, found {n}")
+    write(path, text)
+
+
+# "Powered by" line shown to renamed clients.
+cut("flutter/lib/common.dart", r"Widget loadPowered\(BuildContext context\) \{.*?\n\}\n",
+    "Widget loadPowered(BuildContext context) => const SizedBox.shrink();\n")
+# About section: plain version row, no website, no privacy link.
+cut(settings, r"SettingsTile\(\s*onPressed: \(context\) async \{\s*await launchUrl\(Uri\.parse\(url\)\);"
+    r".*?leading: Icon\(Icons\.info\)\),",
+    "SettingsTile(\n                title: Text('${translate('Version')}: $version'),\n"
+    "                leading: Icon(Icons.info)),")
+cut(settings, r"\s*SettingsTile\(\s*title: Text\(translate\(\"Privacy Statement\"\)\),.*?"
+    r"leading: Icon\(Icons\.privacy_tip\),\s*\)", "")
+cut(settings, r"void showAbout\(OverlayDialogManager dialogManager\) \{.*?\n\}\n",
+    "void showAbout(OverlayDialogManager dialogManager) {\n"
+    "  dialogManager.show((setState, close, context) {\n"
+    "    return CustomAlertDialog(\n"
+    "      title: Text(bind.mainGetAppNameSync()),\n"
+    "      content: Text('${translate('Version')}: $version'),\n"
+    "      actions: [],\n"
+    "    );\n"
+    "  }, clickMaskDismiss: true, backDismiss: true);\n"
+    "}\n")
+
+# --- My ID card, QR share, scan to connect ----------------------------------
+pages = "flutter/lib/mobile/pages"
+shutil.copytree(os.path.join(OVERLAY, "flutter"), os.path.join(ROOT, "flutter"), dirs_exist_ok=True)
+shutil.copy(os.path.join(OVERLAY, "kotlin", "JisrFileProvider.kt"), os.path.join(ROOT, kt))
+
+connection = f"{pages}/connection_page.dart"
+replace(connection, "import 'home_page.dart';", "import 'home_page.dart';\nimport 'jisr_qr.dart';")
+cut(connection, r"if \(!bind\.isCustomClient\(\) && !isIOS\)\s*Obx\(\(\) => _buildUpdateUI\(stateGlobal\.updateUrl\.value\)\),",
+    "const JisrDeviceCard(),")
+cut(connection, r"  /// UI for software update\..*?(?=  /// UI for the remote ID TextField\.)", "")
+replace(connection, "import 'package:url_launcher/url_launcher.dart';\n", "")
+
+scan = f"{pages}/scan_page.dart"
+replace(scan, "import '../widgets/dialog.dart';", "import '../widgets/dialog.dart';\nimport 'jisr_qr.dart';")
+replace(scan, "  StreamSubscription? scanSubscription;",
+        "  StreamSubscription? scanSubscription;\n  bool _jisrHandled = false;")
+replace(scan, "const Text('Scan QR')", "Text(jisrText('مسح الباركود', 'Scan QR'))")
+replace(scan, "if (result.text.startsWith(bind.mainUriPrefixSync())) {",
+        "if (jisrIdFromQr(result.text) != null) {\n"
+        "          showServerSettingFromQr(result.text);\n"
+        "        } else if (result.text.startsWith(bind.mainUriPrefixSync())) {")
+# Must run before closeConnection(), which pops this page.
+replace(scan, "void showServerSettingFromQr(String data) async {\n",
+        "void showServerSettingFromQr(String data) async {\n"
+        "    final id = jisrIdFromQr(data);\n"
+        "    if (_jisrHandled) return;\n"
+        "    if (id != null) {\n"
+        "      _jisrHandled = true;\n"
+        "      await controller?.pauseCamera();\n"
+        "      if (!mounted) return;\n"
+        "      Navigator.of(context).pop();\n"
+        "      connect(globalKey.currentContext!, id);\n"
+        "      return;\n"
+        "    }\n")
+
+replace(manifest, '<uses-permission android:name="android.permission.INTERNET" />',
+        '<uses-permission android:name="android.permission.INTERNET" />\n'
+        '    <uses-permission android:name="android.permission.CAMERA" />\n'
+        '    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+replace(manifest, "    </application>",
+        '        <provider\n'
+        '            android:name=".JisrFileProvider"\n'
+        '            android:authorities="${applicationId}.jisr.qr"\n'
+        '            android:exported="false"\n'
+        '            android:grantUriPermissions="true">\n'
+        '            <meta-data\n'
+        '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+        '                android:resource="@xml/jisr_paths" />\n'
+        '        </provider>\n\n'
+        '    </application>')
+
+replace(f"{kt}/MainActivity.kt", '                "init_service" -> {',
+        '                "jisr_share_qr" -> {\n'
+        '                    val dir = File(cacheDir, "qr").apply { mkdirs() }\n'
+        '                    val file = File(dir, "jisr-qr.png")\n'
+        '                    file.writeBytes(call.arguments as ByteArray)\n'
+        '                    val uri = androidx.core.content.FileProvider.getUriForFile(\n'
+        '                        this@MainActivity, "$packageName.jisr.qr", file)\n'
+        '                    val send = Intent(Intent.ACTION_SEND).apply {\n'
+        '                        type = "image/png"\n'
+        '                        putExtra(Intent.EXTRA_STREAM, uri)\n'
+        '                        clipData = android.content.ClipData.newRawUri("", uri)\n'
+        '                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)\n'
+        '                    }\n'
+        '                    startActivity(Intent.createChooser(send, null))\n'
+        '                    result.success(true)\n'
+        '                }\n'
+        '                "init_service" -> {')
+
+# --- Modern look --------------------------------------------------------------
+common_path = "flutter/lib/common.dart"
+for name, value in (("accent", "FF4F46E5"), ("accent50", "774F46E5"), ("accent80", "AA4F46E5"),
+                    ("idColor", "FF4F46E5"), ("button", "FF4F46E5"), ("grayBg", "FFF1F2F8")):
+    cut(common_path, rf"static const Color {name} = Color\(0x[0-9A-F]+\);",
+        f"static const Color {name} = Color(0x{value});")
+replace(common_path, "primary: Colors.blue, secondary: accent, background: grayBg",
+        "primary: accent, secondary: accent, background: grayBg")
+# The widget type stays BottomNavigationBar: other upstream files cast to it.
+replace(f"{pages}/home_page.dart", "type: BottomNavigationBarType.fixed,",
+        "type: BottomNavigationBarType.fixed,\n            elevation: 12,\n"
+        "            selectedFontSize: 13,")
+cut(settings, r"const url = 'https://rustdesk\.com/';\n", "")
+
 # --- Resources (strings, icons) ---------------------------------------------
 shutil.copytree(os.path.join(OVERLAY, "res"), os.path.join(ROOT, APP, "src/main/res"),
                 dirs_exist_ok=True)
